@@ -2,6 +2,7 @@ local here = (arg and arg[0] or ""):match("(.*/)") or "./"
 local files = {
   "hexiotest.lua",
   "rendertest.lua",
+  "modbustest.lua",
 }
 local total, failed, ran = 0, 0, 0
 for _, f in ipairs(files) do

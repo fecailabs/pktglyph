@@ -1,0 +1,206 @@
+local scriptdir = (arg and arg[0] or ""):match("^(.*/)") or "./"
+package.path = scriptdir .. "../lib/?.lua;" .. scriptdir .. "lib/?.lua;" .. package.path
+
+local hexio = require "hexio"
+local render = require "render"
+local mbtcp = require "mbtcp"
+local mqtt = require "mqtt"
+local coap = require "coap"
+
+local dissectors = { mbtcp, mqtt, coap }
+local byname = {}
+for _, d in ipairs(dissectors) do
+  byname[d.name] = d
+end
+
+local usage = [[pktglyph 0.1.0 - standalone Lua wire dissectors for ICS and IoT protocols
+
+usage:
+  pktglyph decode -p PROTO (-x HEXSTRING | -f FILE) [--json]
+  pktglyph list
+  pktglyph demo
+  pktglyph -h
+
+modes:
+  decode  decode one hex frame, or a file of hex lines with one packet per line ("-" is stdin)
+  list    show dissectors and protocol coverage
+  demo    decode built-in fixture frames as a self check
+
+dissectors: modbus, mqtt, coap
+scope: authorised traffic analysis only
+]]
+
+local function emit(fields, jsonflag)
+  if jsonflag then
+    print(render.json(fields))
+  else
+    print(render.text(fields))
+  end
+end
+
+local function cmd_decode(argv)
+  local proto, hexarg, filearg, jsonflag
+  local i = 1
+  while i <= #argv do
+    local a = argv[i]
+    if a == "-p" and argv[i + 1] then
+      proto = argv[i + 1]
+      i = i + 2
+    elseif a == "-x" and argv[i + 1] then
+      hexarg = argv[i + 1]
+      i = i + 2
+    elseif a == "-f" and argv[i + 1] then
+      filearg = argv[i + 1]
+      i = i + 2
+    elseif a == "--json" then
+      jsonflag = true
+      i = i + 1
+    else
+      io.stderr:write(string.format("pktglyph: unknown or incomplete decode option %s\n", tostring(a)))
+      os.exit(2)
+    end
+  end
+  if not proto or (not hexarg and not filearg) or (hexarg and filearg) then
+    io.stderr:write("pktglyph: decode needs -p PROTO and exactly one of -x HEXSTRING or -f FILE\n")
+    os.exit(2)
+  end
+  local d = byname[proto]
+  if not d then
+    io.stderr:write(string.format("pktglyph: unknown dissector %s (run: pktglyph list)\n", proto))
+    os.exit(2)
+  end
+  if hexarg then
+    local buf, herr = hexio.fromhex(hexarg)
+    if not buf then
+      io.stderr:write(string.format("pktglyph: %s\n", herr))
+      os.exit(1)
+    end
+    local fields, derr = d.decode(buf)
+    if not fields then
+      io.stderr:write(string.format("pktglyph: %s\n", derr))
+      os.exit(1)
+    end
+    emit(fields, jsonflag)
+    return 0
+  end
+  local fh
+  if filearg == "-" then
+    fh = io.stdin
+  else
+    local err
+    fh, err = io.open(filearg, "r")
+    if not fh then
+      io.stderr:write(string.format("pktglyph: cannot open %s: %s\n", filearg, err))
+      os.exit(2)
+    end
+  end
+  local lineno, count, bad = 0, 0, 0
+  for line in fh:lines() do
+    lineno = lineno + 1
+    local trimmed = (line:gsub("%s+", ""))
+    if #trimmed > 0 then
+      count = count + 1
+      local buf, herr = hexio.fromhex(trimmed)
+      if not buf then
+        bad = bad + 1
+        io.stderr:write(string.format("pktglyph: line %d: %s\n", lineno, herr))
+      else
+        local fields, derr = d.decode(buf)
+        if not fields then
+          bad = bad + 1
+          io.stderr:write(string.format("pktglyph: line %d: %s\n", lineno, derr))
+        else
+          emit(fields, jsonflag)
+        end
+      end
+    end
+  end
+  if fh ~= io.stdin then
+    fh:close()
+  end
+  if bad > 0 then
+    io.stderr:write(string.format("pktglyph: %d of %d frames failed to decode\n", bad, count))
+    os.exit(1)
+  end
+  return 0
+end
+
+local function cmd_list()
+  print("pktglyph dissectors:")
+  for _, d in ipairs(dissectors) do
+    print(string.format("  %-8s %s", d.name, d.desc))
+  end
+  print("")
+  print(string.format("%d dissectors loaded", #dissectors))
+  print("coverage:")
+  for _, d in ipairs(dissectors) do
+    print(string.format("  %s: %s", d.name, d.coverage))
+  end
+  return 0
+end
+
+local fixtures = {
+  { proto = "modbus", label = "read holding registers request", hex = "0001000000060103006b0003" },
+  { proto = "modbus", label = "read holding registers response with 3 registers", hex = "000100000009010306022b000000c8" },
+  { proto = "modbus", label = "exception response illegal data address", hex = "000100000003018302" },
+  { proto = "modbus", label = "write single coil on", hex = "00030000000601050001ff00" },
+  { proto = "modbus", label = "write single register", hex = "0002000000060106000a0bb8" },
+  { proto = "modbus", label = "write multiple registers request", hex = "00050000000b01100001000204000a0bb8" },
+  { proto = "mqtt", label = "CONNECT clean session client id myiot", hex = "101100044d5154540402003c00056d79696f74" },
+  { proto = "mqtt", label = "PUBLISH qos 0 sensors/temp", hex = "3012000c73656e736f72732f74656d7032312e35" },
+  { proto = "mqtt", label = "SUBSCRIBE two topic filters", hex = "8216000100056963732f23010009646174612f74656d7000" },
+  { proto = "mqtt", label = "DISCONNECT", hex = "e000" },
+  { proto = "coap", label = "GET sensors with extended delta option and payload", hex = "42011a2bbeefb773656e736f7273d2040064ff6c697665" },
+  { proto = "coap", label = "2.05 Content acknowledgement", hex = "62451a2bbeefc100ff6f6b" },
+}
+
+local function cmd_demo()
+  for _, fx in ipairs(fixtures) do
+    local d = byname[fx.proto]
+    local buf, herr = hexio.fromhex(fx.hex)
+    if not buf then
+      io.stderr:write(string.format("pktglyph: demo fixture %s: %s\n", fx.label, herr))
+      os.exit(1)
+    end
+    local fields, derr = d.decode(buf)
+    if not fields then
+      io.stderr:write(string.format("pktglyph: demo fixture %s: %s\n", fx.label, derr))
+      os.exit(1)
+    end
+    print(string.format("demo %s %s (%d bytes)", fx.proto, fx.label, #buf))
+    print(render.text(fields))
+    print("")
+  end
+  print(string.format("demo: %d fixture frames decoded clean", #fixtures))
+  return 0
+end
+
+local function main(argv)
+  local cmd = argv[1]
+  if cmd == nil then
+    io.stderr:write(usage)
+    return 2
+  end
+  if cmd == "-h" or cmd == "--help" or cmd == "help" then
+    io.stdout:write(usage)
+    return 0
+  end
+  if cmd == "list" then
+    return cmd_list()
+  end
+  if cmd == "demo" then
+    return cmd_demo()
+  end
+  if cmd == "decode" then
+    local rest = {}
+    for i = 2, #argv do
+      rest[#rest + 1] = argv[i]
+    end
+    return cmd_decode(rest)
+  end
+  io.stderr:write(string.format("pktglyph: unknown command %s\n\n", tostring(cmd)))
+  io.stderr:write(usage)
+  return 2
+end
+
+os.exit(main(arg))

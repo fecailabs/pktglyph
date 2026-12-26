@@ -66,9 +66,7 @@ local function decodeconnect(fields, body)
     return nil, string.format("mqtt: truncated CONNECT body (got %d bytes, need at least 10)", #body)
   end
   local pname, pos = readstring(body, 1, "CONNECT protocol name")
-  if not pname then
-    return nil, pos
-  end
+  if not pname then return nil, pos end
   local level = hexio.u8(body, pos)
   local cflags = hexio.u8(body, pos + 1)
   local keepalive = hexio.u16(body, pos + 2)
@@ -102,38 +100,28 @@ local function decodeconnect(fields, body)
   add(fields, "mqtt.keep_alive", keepalive, 2)
   local cid
   cid, pos = readstring(body, pos, "CONNECT client id")
-  if not cid then
-    return nil, pos
-  end
+  if not cid then return nil, pos end
   add(fields, "mqtt.client_id", cid, #cid + 2)
   if will == 1 then
     local wtopic
     wtopic, pos = readstring(body, pos, "CONNECT will topic")
-    if not wtopic then
-      return nil, pos
-    end
+    if not wtopic then return nil, pos end
     add(fields, "mqtt.will_topic", wtopic, #wtopic + 2)
     local wpayload
     wpayload, pos = readstring(body, pos, "CONNECT will payload")
-    if not wpayload then
-      return nil, pos
-    end
+    if not wpayload then return nil, pos end
     add(fields, "mqtt.will_payload", wpayload, #wpayload + 2)
   end
   if usernameflag == 1 then
     local user
     user, pos = readstring(body, pos, "CONNECT user name")
-    if not user then
-      return nil, pos
-    end
+    if not user then return nil, pos end
     add(fields, "mqtt.username", user, #user + 2)
   end
   if passwordflag == 1 then
     local pass
     pass, pos = readstring(body, pos, "CONNECT password")
-    if not pass then
-      return nil, pos
-    end
+    if not pass then return nil, pos end
     add(fields, "mqtt.password", pass, #pass + 2)
   end
   if pos <= #body then
@@ -151,9 +139,7 @@ local function decodepublish(fields, body, flags)
   add(fields, "mqtt.qos", qos, 0)
   add(fields, "mqtt.retain", flags & 1, 0)
   local topic, pos = readstring(body, 1, "PUBLISH topic")
-  if not topic then
-    return nil, pos
-  end
+  if not topic then return nil, pos end
   add(fields, "mqtt.topic", topic, #topic + 2)
   if qos > 0 then
     if #body < pos + 1 then
@@ -181,9 +167,7 @@ local function decodesubscribe(fields, body, flags, what, hasqos)
   while pos <= #body do
     local filter
     filter, pos = readstring(body, pos, what .. " topic filter " .. i)
-    if not filter then
-      return nil, pos
-    end
+    if not filter then return nil, pos end
     if hasqos then
       local qos = hexio.u8(body, pos)
       if not qos then
@@ -240,9 +224,7 @@ function M.decode(buf)
   local ptype = b0 >> 4
   local flags = b0 & 15
   local remlen, vlen = readvarint(buf, 2)
-  if not remlen then
-    return nil, vlen
-  end
+  if not remlen then return nil, vlen end
   local bodystart = 2 + vlen
   local bodysize = #buf - bodystart + 1
   if bodysize ~= remlen then

@@ -4,6 +4,7 @@ local files = {
   "rendertest.lua",
   "modbustest.lua",
   "mqtttest.lua",
+  "coaptest.lua",
 }
 local total, failed, ran = 0, 0, 0
 for _, f in ipairs(files) do
